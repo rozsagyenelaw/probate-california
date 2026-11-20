@@ -29,6 +29,19 @@ service cloud.firestore {
               'stripeSessionId', 'stripeCustomerId', 'stripeSubscriptionId',
               'serviceType', 'addOns'];
     }
+    // Case fields only the attorney (admin) or server code may set: court details and case number, hearings and
+    // key dates, phase marks, probate notes, deadline and reminder state, archive, billing and fee tier records
+    // (OTH-75). Same names as the portal's ADMIN_ONLY_CASE_FIELDS (functions/shared/caseModel.mjs), plus hearing,
+    // hearingDetails, clientReported and finalPetition. A client reports a case number or hearing date through
+    // the saveCaseFiling function, never by writing the case record.
+    function officeOnlyCaseKeys() {
+      return ['caseNumber', 'court', 'hearings', 'hearing', 'hearingDetails', 'keyDates', 'clientReported',
+              'phaseStatuses', 'phaseChangedAt', 'phaseChangedBy', 'phaseReason',
+              'probateNotes', 'deadlineState', 'reminderState',
+              'archived', 'archivedAt', 'archivedBy', 'archiveReason',
+              'billing', 'nextStep', 'feeTierChange', 'accountingTierChange',
+              'inventoryValueCents', 'estateValueCents', 'finalPetition'];
+    }
     function protectedUserKeys() {
       return protectedCaseKeys().concat(['role', 'admin', 'isAdmin', 'esignConsent', 'welcomePending']);
     }
@@ -36,7 +49,7 @@ service cloud.firestore {
     function keepsProtected(keys) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys);
     }
-    // A client-created case starts unpaid, at phase 1, pending payment (intake)
+    // A client-created case starts unpaid, at phase 1, pending payment (intake), with no office-only field
     function isNewUnpaidCase() {
       let d = request.resource.data;
       return (!('status' in d) || d.status == 'pending_payment') &&
@@ -44,6 +57,7 @@ service cloud.firestore {
              !d.keys().hasAny(['phase', 'closedAt', 'paymentStatus', 'paymentDate', 'paymentIntentId', 'paid',
                                'paidAt', 'amountPaid', 'totalPaid', 'installmentsRemaining',
                                'stripeSessionId', 'stripeCustomerId', 'stripeSubscriptionId']) &&
+             !d.keys().hasAny(officeOnlyCaseKeys()) &&
              (!('payment' in d) ||
               (d.payment is map && d.payment.get('status', 'pending') == 'pending' &&
                d.payment.get('paidAt', null) == null &&
@@ -78,7 +92,8 @@ service cloud.firestore {
       allow update: if isAdmin() ||
         (isAuthenticated() && resource.data.userId == request.auth.uid &&
          request.resource.data.userId == request.auth.uid &&
-         keepsProtected(protectedCaseKeys()));
+         keepsProtected(protectedCaseKeys()) &&
+         keepsProtected(officeOnlyCaseKeys()));
       allow delete: if isAdmin();
     }
 
