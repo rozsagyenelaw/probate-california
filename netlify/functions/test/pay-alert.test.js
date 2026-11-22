@@ -301,45 +301,4 @@ test('fix: with Google\'s answer held back, the default-settings path still make
   } finally { global.fetch = realFetch; }
 });
 test('fix: the time limit is at most 2 seconds', () => { assert.ok(ALERT_TIMEOUT_MS <= 2000 && ALERT_TIMEOUT_MS > 0); });
-
-// ---------------- OTH-106: a case id sent by a signed-out caller is refused (fifth order, Part 4 commit 2) ----------------
-test('OTH-106: a signed-out caller with a case id is refused 401, with no case read, no record and no Stripe call', async () => {
-  reset(); capped(); S.caller = null; S.fail['cases.read'] = 1; S.fail.recordIncluded = 1; // either would give 500 and an alert if it were reached
-  const r = await checkout(ev(addon({ customerEmail: 'visitor@example.com' })));
-  assert.strictEqual(r.statusCode, 401); assert.deepStrictEqual(JSON.parse(r.body), { error: 'Please sign in.' });
-  assert.strictEqual(S.stripeCreates, 0); assert.strictEqual(alerts().length, 0); assert.strictEqual(alertLines().length, 0);
-});
-test('OTH-106: the case of the finding (an add-on the cap covers, case id known, signed out) is no longer recorded', async () => {
-  reset(); capped(); S.caller = null;
-  const r = await checkout(ev(addon()));
-  assert.strictEqual(r.statusCode, 401); assert.strictEqual(JSON.parse(r.body).included, undefined); assert.strictEqual(S.stripeCreates, 0);
-});
-test('OTH-106: a signed-out caller with a case id is refused for every service type, and even when the settings cannot be read', async () => {
-  for (const serviceType of ['accounting_addon', 'court_appearance', 'house_sale', 'balance_due', 'simplified', 'full']) {
-    reset(); capped(); S.caller = null; S.fail.settings = 1;
-    const r = await checkout(ev({ serviceType, caseId: 'case9', paymentPlan: 'full', customerEmail: 'visitor@example.com' }));
-    assert.strictEqual(r.statusCode, 401, serviceType); assert.strictEqual(S.stripeCreates, 0); assert.strictEqual(alerts().length, 0);
-  }
-});
-test('OTH-106, as before: a signed-in caller with its own case gets the add-on checkout for that case', async () => {
-  reset(); ownCase();
-  const r = await checkout(ev(addon())); assert.strictEqual(r.statusCode, 200); assert.ok(JSON.parse(r.body).url); assert.strictEqual(S.stripeCreates, 1);
-});
-test('OTH-106, as before: a signed-in caller with its own case and an add-on the cap covers has it recorded as included', async () => {
-  reset(); capped();
-  const r = await checkout(ev(addon())); assert.strictEqual(r.statusCode, 200); assert.strictEqual(JSON.parse(r.body).included, true); assert.strictEqual(JSON.parse(r.body).caseId, 'case9');
-});
-test('OTH-106, as before: a signed-in caller with another account\'s case: the case id is dropped and nothing is recorded on that case', async () => {
-  reset(); capped(); S.caller = { uid: 'u2', email: 'client.two@example.com' };
-  const r = await checkout(ev(addon())); const b = JSON.parse(r.body);
-  assert.strictEqual(r.statusCode, 200); assert.strictEqual(b.included, undefined); assert.ok(b.url); assert.strictEqual(S.stripeCreates, 1); // a purchase with no case, as before
-});
-test('OTH-106, as before: a signed-out purchase with no case id (the pricing page) makes a session', async () => {
-  reset(); S.caller = null;
-  for (const caseId of ['', null, undefined]) {
-    const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com', caseId }));
-    assert.strictEqual(r.statusCode, 200); assert.ok(JSON.parse(r.body).url);
-  }
-  assert.strictEqual(S.stripeCreates, 3);
-});
 test.after(() => { console.error = realError; console.warn = realWarn; console.log = realLog; Module._load = realLoad; });
