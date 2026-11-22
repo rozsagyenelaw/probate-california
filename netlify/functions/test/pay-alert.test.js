@@ -243,4 +243,62 @@ test('limit: callers with no account share one key', async () => {
   for (let i = 0; i < 3; i++) await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full', customerEmail: `visitor${i}@example.com` }));
   assert.strictEqual(alerts().length, 1);
 });
+
+// ---------------- alert fixes of 11/22/2026 (fifth order, Part 4 commit 1) ----------------
+const { ALERT_TIMEOUT_MS } = require('../lib/alert');
+test('fix: a promo table failure and a Stripe failure in one press give two alerts (the second is not hidden)', async () => {
+  reset(); S.fail['promoCodes.query'] = 1; S.stripePromo = [{ id: 'promo_1' }]; S.stripeCreateError = stripeErr('StripeAPIError');
+  const r = await submit(ev(intakeBody({ promoCode: 'SAVE' }))); assert.strictEqual(r.statusCode, 500);
+  assert.deepStrictEqual(alerts().map(a => a.step), ['promo-lookup', 'fee-checkout']);
+  for (const a of alerts()) { checkShape(a); assert.strictEqual(a.uid, 'u1'); }
+});
+test('fix: the same two steps failing again within 10 minutes add no alert (one per account, function and step)', async () => {
+  reset(); S.fail['promoCodes.query'] = 1; S.stripePromo = [{ id: 'promo_1' }]; S.stripeCreateError = stripeErr('StripeAPIError');
+  await submit(ev(intakeBody({ promoCode: 'SAVE' }))); await submit(ev(intakeBody({ promoCode: 'SAVE' })));
+  assert.strictEqual(alerts().length, 2);
+  assert.strictEqual(caught.lines.filter(l => l.startsWith('alert not repeated')).length, 2);
+});
+test('fix: a repeat of the same step alone within 10 minutes gives one alert', async () => {
+  reset(); S.stripeCreateError = stripeErr('StripeAPIError');
+  await submit(ev(intakeBody())); await submit(ev(intakeBody()));
+  assert.strictEqual(alerts().length, 1);
+});
+test('fix: the default-settings alert of a signed-in caller carries its account, and the checkout goes on', async () => {
+  reset(); S.fail.settings = 1;
+  const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' }));
+  assert.strictEqual(r.statusCode, 200); assert.strictEqual(S.stripeCreates, 1);
+  assert.strictEqual(alerts().length, 1); assert.strictEqual(alerts()[0].step, 'settings'); assert.strictEqual(alerts()[0].uid, 'u1'); checkShape(alerts()[0]);
+});
+test('fix: the default-settings alert of a signed-out caller carries no account', async () => {
+  reset(); S.caller = null; S.fail.settings = 1;
+  const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }));
+  assert.strictEqual(r.statusCode, 200); assert.strictEqual(alerts().length, 1); assert.strictEqual(alerts()[0].uid, null);
+});
+// Google's answer held back: fetch never answers (it only ends when the caller's time limit cuts it off)
+const heldFetch = (url, opts) => new Promise((resolve, reject) => { if (opts && opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted'))); });
+test('fix: with Google\'s answer held back, a failing press answers within the time limit plus the normal time', async () => {
+  reset(); S.stripeCreateError = stripeErr('StripeAPIError');
+  const t0 = Date.now(); const normal = await submit(ev(intakeBody())); const normalMs = Date.now() - t0; assert.strictEqual(normal.statusCode, 500);
+  reset(); S.stripeCreateError = stripeErr('StripeAPIError');
+  const realFetch = global.fetch; global.fetch = heldFetch;
+  try {
+    const t1 = Date.now(); const r = await submit(ev(intakeBody())); const ms = Date.now() - t1;
+    assert.strictEqual(r.statusCode, 500); assert.match(JSON.parse(r.body).error, /^We could not send your answers\./);
+    assert.ok(ms >= ALERT_TIMEOUT_MS - 50, 'waited ' + ms); assert.ok(ms <= ALERT_TIMEOUT_MS + normalMs + 400, 'answered after ' + ms + ' ms');
+    assert.ok(caught.lines.some(l => l.includes('no answer within ' + ALERT_TIMEOUT_MS + ' ms')));
+    assert.strictEqual(alertLines().length, 1); // the Netlify line is written in every case
+  } finally { global.fetch = realFetch; }
+});
+test('fix: with Google\'s answer held back, the default-settings path still makes the checkout within the time limit plus the normal time', async () => {
+  reset();
+  const t0 = Date.now(); await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' })); const normalMs = Date.now() - t0;
+  reset(); S.fail.settings = 1;
+  const realFetch = global.fetch; global.fetch = heldFetch;
+  try {
+    const t1 = Date.now(); const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' })); const ms = Date.now() - t1;
+    assert.strictEqual(r.statusCode, 200); assert.strictEqual(S.stripeCreates, 1);
+    assert.ok(ms <= ALERT_TIMEOUT_MS + normalMs + 400, 'answered after ' + ms + ' ms');
+  } finally { global.fetch = realFetch; }
+});
+test('fix: the time limit is at most 2 seconds', () => { assert.ok(ALERT_TIMEOUT_MS <= 2000 && ALERT_TIMEOUT_MS > 0); });
 test.after(() => { console.error = realError; console.warn = realWarn; console.log = realLog; Module._load = realLoad; });

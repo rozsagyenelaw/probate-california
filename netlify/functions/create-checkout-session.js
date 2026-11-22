@@ -37,15 +37,20 @@ exports.handler = async (event) => {
   try {
     if (body.serviceType === 'fee_balance') return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid service type selected' }) }; // admin only
     let db = null; let settings = defaults;
+    let settingsError = null;
     try { db = getDb(); settings = await getBusinessSettings(db); } catch (e) {
       console.warn('Firestore unavailable, using default settings:', e.message);
-      await alertFailureLimited(null, 'checkout_failed', 'Checkout: the database or the settings could not be read, default settings used', { fn: 'create-checkout-session', step: 'settings', errorKind: errorKind(e), caseId: null, uid: null });
+      settingsError = e;
     }
 
     // A signed-in caller's own account wins over an email typed in the body
     step = 'check-caller';
     const caller = await verifyCaller(event).catch(() => null);
     alertUid = caller ? caller.uid : null;
+    // The default-settings alert is sent once the caller is known, so that it carries the signed-in account when there is one
+    if (settingsError) {
+      await alertFailureLimited(alertUid, 'checkout_failed', 'Checkout: the database or the settings could not be read, default settings used', { fn: 'create-checkout-session', step: 'settings', errorKind: errorKind(settingsError), caseId: null, uid: alertUid });
+    }
     const customerEmail = (caller && caller.email) || body.customerEmail || null;
 
     // Add-ons for an existing case must belong to the caller

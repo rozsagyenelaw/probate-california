@@ -20,15 +20,19 @@ function getCredential() {
   return credential;
 }
 
-async function alertFailure(kind, message, details = {}) {
-  const text = `${MARKER} ${kind}: ${message}`;
-  console.error(JSON.stringify({ severity: 'ERROR', message: text, mpcaAlert: kind, ...details }));
+// The call to Google's log never holds a client's answer for long: after ALERT_TIMEOUT_MS the caller goes on. The line
+// to Netlify's own log is written first in every case; a call cut off by the limit is noted there too.
+const ALERT_TIMEOUT_MS = 2000;
+
+async function writeToGoogle(text, kind, details, signal) {
   try {
     const cred = getCredential();
     if (!cred) return;
     const { access_token: token } = await cred.getAccessToken();
+    if (signal.aborted) return;
     const res = await fetch('https://logging.googleapis.com/v2/entries:write', {
       method: 'POST',
+      signal,
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         logName: `projects/${PROJECT}/logs/netlify-functions`,
@@ -38,22 +42,37 @@ async function alertFailure(kind, message, details = {}) {
     });
     if (!res.ok) console.error(`${MARKER} could not write to Cloud Logging: HTTP ${res.status}`);
   } catch (err) {
-    console.error(`${MARKER} could not write to Cloud Logging: ${err.message}`);
+    if (!signal.aborted) console.error(`${MARKER} could not write to Cloud Logging: ${err.message}`);
+  }
+}
+
+async function alertFailure(kind, message, details = {}) {
+  const text = `${MARKER} ${kind}: ${message}`;
+  console.error(JSON.stringify({ severity: 'ERROR', message: text, mpcaAlert: kind, ...details }));
+  const ctl = new AbortController();
+  let timer = null;
+  const limit = new Promise((resolve) => { timer = setTimeout(() => { ctl.abort(); resolve('limit'); }, ALERT_TIMEOUT_MS); });
+  try {
+    const out = await Promise.race([writeToGoogle(text, kind, details, ctl.signal), limit]);
+    if (out === 'limit') console.error(`${MARKER} could not write to Cloud Logging: no answer within ${ALERT_TIMEOUT_MS} ms`);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 // Pay step and add-on checkout (11/22/2026). alertFailure itself sends every time it is called. For failures a caller
-// can set off again and again by pressing, this sends at most one alert per account and function in 10 minutes. The
-// count is kept in memory, so it holds per running copy of the function (Netlify may run more than one copy).
+// can set off again and again by pressing, this sends at most one alert per account, function and step in 10 minutes,
+// so a second failure at another step of the same press is not hidden. The count is kept in memory, so it holds per
+// running copy of the function (Netlify may run more than one copy).
 // Callers with no account share the one key 'signed-out'. Returns true when the alert was sent.
 const LIMIT_MS = 10 * 60 * 1000;
 const lastSent = new Map();
 async function alertFailureLimited(accountKey, kind, message, details = {}) {
-  const key = `${accountKey || 'signed-out'}|${details.fn || ''}`;
+  const key = `${accountKey || 'signed-out'}|${details.fn || ''}|${details.step || ''}`;
   const now = Date.now();
   const last = lastSent.get(key);
   if (last && now - last < LIMIT_MS) {
-    console.error(`alert not repeated (one per account and function in 10 minutes): ${kind} ${details.fn || ''} ${details.step || ''}`);
+    console.error(`alert not repeated (one per account, function and step in 10 minutes): ${kind} ${details.fn || ''} ${details.step || ''}`);
     return false;
   }
   if (lastSent.size > 500) lastSent.clear();
@@ -78,4 +97,4 @@ function errorKind(err) {
   return 'other';
 }
 
-module.exports = { alertFailure, alertFailureLimited, errorKind, MARKER, LIMIT_MS, _resetAlertLimit: () => lastSent.clear() };
+module.exports = { alertFailure, alertFailureLimited, errorKind, MARKER, LIMIT_MS, ALERT_TIMEOUT_MS, _resetAlertLimit: () => lastSent.clear() };
