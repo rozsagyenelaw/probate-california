@@ -32,15 +32,16 @@ service cloud.firestore {
     // Case fields only the attorney (admin) or server code may set: court details and case number, hearings and
     // key dates, phase marks, probate notes, deadline and reminder state, archive, billing and fee tier records
     // (OTH-75). Same names as the portal's ADMIN_ONLY_CASE_FIELDS (functions/shared/caseModel.mjs), plus hearing,
-    // hearingDetails, clientReported and finalPetition. A client reports a case number or hearing date through
-    // the saveCaseFiling function, never by writing the case record.
+    // hearingDetails, clientReported and finalPetition, plus cockpitWriteId (OTH-91): the audit trigger writes no
+    // line for a case write that carries a new cockpitWriteId, so only the office screens may set it. A client
+    // reports a case number or hearing date through the saveCaseFiling function, never by writing the case record.
     function officeOnlyCaseKeys() {
       return ['caseNumber', 'court', 'hearings', 'hearing', 'hearingDetails', 'keyDates', 'clientReported',
               'phaseStatuses', 'phaseChangedAt', 'phaseChangedBy', 'phaseReason',
               'probateNotes', 'deadlineState', 'reminderState',
               'archived', 'archivedAt', 'archivedBy', 'archiveReason',
               'billing', 'nextStep', 'feeTierChange', 'accountingTierChange',
-              'inventoryValueCents', 'estateValueCents', 'finalPetition'];
+              'inventoryValueCents', 'estateValueCents', 'finalPetition', 'cockpitWriteId'];
     }
     function protectedUserKeys() {
       return protectedCaseKeys().concat(['role', 'admin', 'isAdmin', 'esignConsent', 'welcomePending']);
