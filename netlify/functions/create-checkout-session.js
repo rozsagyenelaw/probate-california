@@ -47,6 +47,10 @@ exports.handler = async (event) => {
     step = 'check-caller';
     const caller = await verifyCaller(event).catch(() => null);
     alertUid = caller ? caller.uid : null;
+    // OTH-106: a case id is taken only from a signed-in caller. A signed-out caller who sends one is refused here,
+    // before any case read, any record and any Stripe call. No screen sends a case id while signed out: the pricing
+    // page sends none, and the client home's "Add a service" page always sends the client's sign-in with it.
+    if (body.caseId && !caller) return { statusCode: 401, headers, body: JSON.stringify({ error: 'Please sign in.' }) };
     // The default-settings alert is sent once the caller is known, so that it carries the signed-in account when there is one
     if (settingsError) {
       await alertFailureLimited(alertUid, 'checkout_failed', 'Checkout: the database or the settings could not be read, default settings used', { fn: 'create-checkout-session', step: 'settings', errorKind: errorKind(settingsError), caseId: null, uid: alertUid });
@@ -59,7 +63,7 @@ exports.handler = async (event) => {
     if (caseId && db) {
       step = 'read-case';
       const c = await db.collection('cases').doc(caseId).get();
-      if (!c.exists || (caller && c.data().userId !== caller.uid)) caseId = '';
+      if (!c.exists || !caller || c.data().userId !== caller.uid) caseId = '';
       else caseDoc = c.data();
     }
     // Item v (Rozsa, fourth message A): we never refuse a payment. A purchase with no case is recorded by the Stripe
