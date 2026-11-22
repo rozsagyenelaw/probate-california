@@ -7,6 +7,7 @@ const { getBusinessSettings, defaults } = require('./lib/business');
 const { createCheckout, capContextForCase } = require('./lib/checkout');
 const { recordIncluded } = require('./lib/recordPayment');
 const { queueShortNoticeIncludedAlert } = require('./lib/paymentEmails');
+const { alertFailureLimited, errorKind } = require('./lib/alert');
 
 // The balance Rozsa confirmed and made visible to the client, not yet paid (same rule as the client home's balanceDue()).
 function confirmedBalance(c) {
@@ -29,19 +30,29 @@ exports.handler = async (event) => {
   let body;
   try { body = JSON.parse(event.body || '{}'); } catch { return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid request' }) }; }
 
+  // For the office alert on a server failure: which step was running, and the ids once known. No client text.
+  let step = 'settings';
+  let alertCaseId = null;
+  let alertUid = null;
   try {
     if (body.serviceType === 'fee_balance') return { statusCode: 400, headers, body: JSON.stringify({ error: 'Invalid service type selected' }) }; // admin only
     let db = null; let settings = defaults;
-    try { db = getDb(); settings = await getBusinessSettings(db); } catch (e) { console.warn('Firestore unavailable, using default settings:', e.message); }
+    try { db = getDb(); settings = await getBusinessSettings(db); } catch (e) {
+      console.warn('Firestore unavailable, using default settings:', e.message);
+      await alertFailureLimited(null, 'checkout_failed', 'Checkout: the database or the settings could not be read, default settings used', { fn: 'create-checkout-session', step: 'settings', errorKind: errorKind(e), caseId: null, uid: null });
+    }
 
     // A signed-in caller's own account wins over an email typed in the body
+    step = 'check-caller';
     const caller = await verifyCaller(event).catch(() => null);
+    alertUid = caller ? caller.uid : null;
     const customerEmail = (caller && caller.email) || body.customerEmail || null;
 
     // Add-ons for an existing case must belong to the caller
     let caseId = body.caseId || '';
     let caseDoc = null;
     if (caseId && db) {
+      step = 'read-case';
       const c = await db.collection('cases').doc(caseId).get();
       if (!c.exists || (caller && c.data().userId !== caller.uid)) caseId = '';
       else caseDoc = c.data();
@@ -51,6 +62,7 @@ exports.handler = async (event) => {
 
     // From the client home (W6 F33/F35): after paying, back to the client home thank-you page; Back from Stripe opens
     // the client home's "Add a service" page. Only for a signed-in client and their own case.
+    alertCaseId = caseId || null;
     const portal = body.returnTo === 'portal' && caller && caseId;
     const portalReturn = portal ? { successQuery: 'next=portal&kind=addon', cancelPath: '/add-service' } : {};
 
@@ -60,14 +72,17 @@ exports.handler = async (event) => {
       if (!caller || !caseDoc) return { statusCode: 401, headers, body: JSON.stringify({ error: 'Please sign in again to pay the balance.' }) };
       const due = confirmedBalance(caseDoc);
       if (!due.cents) return { statusCode: 400, headers, body: JSON.stringify({ error: 'There is no balance to pay on your case.', code: 'no_balance' }) };
-      const co = await createCheckout(stripe, db, { serviceType: 'fee_balance', balanceCents: due.cents, balanceLabel: due.label, balanceFor: due.keys.join(','), paymentPlan: 'full', customerEmail, caseId, userId: caller.uid, source: 'client-home-balance', ...portalReturn }, settings);
+      step = 'balance-checkout';
+      const co = await createCheckout(stripe, db, { alertFn: 'create-checkout-session', serviceType: 'fee_balance', balanceCents: due.cents, balanceLabel: due.label, balanceFor: due.keys.join(','), paymentPlan: 'full', customerEmail, caseId, userId: caller.uid, source: 'client-home-balance', ...portalReturn }, settings);
       console.log('Balance checkout created:', co.sessionId.slice(0, 12), due.keys.join(','));
       return { statusCode: 200, headers, body: JSON.stringify({ url: co.url, sessionId: co.sessionId }) };
     }
 
     // Add-ons on a full probate case stay within the Probate Code 10810 cap with what was already charged
+    step = 'checkout';
     const capContext = ['accounting_addon', 'court_appearance', 'house_sale'].includes(body.serviceType) && caseId ? await capContextForCase(db, caseId) : null;
     const result = await createCheckout(stripe, db, {
+      alertFn: 'create-checkout-session',
       capContext,
       serviceType: body.serviceType,
       probateType: body.probateType || (['simplified', 'full'].includes(body.serviceType) ? body.serviceType : null),
@@ -94,9 +109,13 @@ exports.handler = async (event) => {
     }, settings);
     if (result.included) {
       // Nothing to pay: the 10810 cap already covers it. Record it on the case the same way a payment would.
+      step = 'record-included';
       const r = await recordIncluded(db, { caseId, userId: caller ? caller.uid : null, email: customerEmail, serviceType: body.serviceType, accountingAddon: body.accountingAddon || null, courtAppearance: body.courtAppearance || null, hearing: body.hearingDetails || null, hearingId: caseId && body.hearingId ? String(body.hearingId) : null, order: result.order });
       if (result.order && result.order.appearanceCheck && result.order.appearanceCheck.shortNotice && caseId) {
-        await queueShortNoticeIncludedAlert(db, { caseId, email: customerEmail, customerName: caseDoc && caseDoc.clientName, hearing: body.hearingDetails || null, courtAppearance: body.courtAppearance || null }).catch((e) => console.error('short notice alert:', e.message));
+        await queueShortNoticeIncludedAlert(db, { caseId, email: customerEmail, customerName: caseDoc && caseDoc.clientName, hearing: body.hearingDetails || null, courtAppearance: body.courtAppearance || null }).catch(async (e) => {
+          console.error('short notice alert:', e.message);
+          await alertFailureLimited(alertUid, 'checkout_failed', 'Add-on checkout: the short notice message to the office could not be queued', { fn: 'create-checkout-session', step: 'short-notice-message', errorKind: errorKind(e), caseId: alertCaseId, uid: alertUid });
+        });
       }
       return { statusCode: 200, headers, body: JSON.stringify({ included: true, caseId, message: 'This is included in your fee. There is nothing more to pay.', recorded: r.id }) };
     }
@@ -105,6 +124,13 @@ exports.handler = async (event) => {
   } catch (error) {
     console.error('Stripe checkout error:', error.type || '', error.message);
     if (error.userFacing) return { statusCode: error.status || 400, headers, body: JSON.stringify({ error: error.message, code: error.code || null }) };
+    // A server failure (database or Stripe), not a refusal of the caller's own input: tell the office. Ids and a fixed
+    // error kind only: never the error's text, a name, an address or an amount. One case is the caller's own input:
+    // Stripe refusing the email address a signed-out visitor typed.
+    const typedEmailRefused = !alertUid && error.type === 'StripeInvalidRequestError' && error.param === 'customer_email';
+    if (!typedEmailRefused) {
+      await alertFailureLimited(alertUid, 'checkout_failed', 'Checkout: the server could not start a payment', { fn: 'create-checkout-session', step, errorKind: errorKind(error), caseId: alertCaseId, uid: alertUid });
+    }
     return { statusCode: 500, headers, body: JSON.stringify({ error: 'Something went wrong. Please try again in a moment. If it keeps happening, send us a message from your client portal or use the contact details at the bottom of myprobateca.com.' }) };
   }
 };

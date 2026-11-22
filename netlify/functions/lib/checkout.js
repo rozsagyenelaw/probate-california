@@ -3,6 +3,7 @@
 const { buildOrder, installmentSchedule } = require('./pricing');
 const { stripeTextFor } = require('./stripeText');
 const { checkHearingDate, hearingDateMessage } = require('./courtDays');
+const { alertFailureLimited, errorKind } = require('./alert');
 
 const PORTAL_BASE = 'https://portal.myprobateca.com';
 
@@ -34,7 +35,7 @@ function lineItemFor(line, ctx) {
   return { price_data: { currency: 'usd', product_data, unit_amount: line.cents }, quantity: 1 };
 }
 
-async function resolvePromo(stripe, db, code) {
+async function resolvePromo(stripe, db, code, ctx = {}) {
   if (!code) return null;
   const normalized = String(code).toUpperCase().trim();
   // 1) Firestore promoCodes (admin-managed) mapping to a Stripe coupon
@@ -47,7 +48,11 @@ async function resolvePromo(stripe, db, code) {
         const used = p.maxUses && p.usageCount >= p.maxUses;
         if (!expired && !used && p.stripeCouponId) return { discount: { coupon: p.stripeCouponId }, code: normalized };
       }
-    } catch (e) { console.warn('promoCodes lookup failed:', e.message); }
+    } catch (e) {
+      console.warn('promoCodes lookup failed:', e.message);
+      // A database failure, not a refusal of the client's code: the office is told (ids and a fixed error kind only)
+      await alertFailureLimited(ctx.userId || null, 'checkout_failed', 'Checkout: the promo code table could not be read', { fn: ctx.fn || 'lib/checkout', step: 'promo-lookup', errorKind: errorKind(e), caseId: ctx.caseId || null, uid: ctx.userId || null });
+    }
   }
   // 2) Stripe promotion codes (created in the Stripe dashboard)
   const list = await stripe.promotionCodes.list({ code: normalized, active: true, limit: 1 });
@@ -153,7 +158,7 @@ async function createCheckout(stripe, db, params, settings) {
     });
   }
 
-  const promo = await resolvePromo(stripe, db, params.promoCode);
+  const promo = await resolvePromo(stripe, db, params.promoCode, { fn: params.alertFn, caseId: params.caseId, userId: params.userId });
   const baseUrl = process.env.URL || 'https://myprobateca.com';
   const chargedToday = mode === 'payment' ? order.totalCents : amounts[0];
   const metadata = {

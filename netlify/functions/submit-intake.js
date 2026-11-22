@@ -10,6 +10,7 @@ const { createCheckout, UserError, capContextForCase } = require('./lib/checkout
 const { recordIncluded } = require('./lib/recordPayment');
 const { assessEligibility } = require('./lib/eligibility');
 const { missingLines, answersComplete, feeBasisFor, withAccountDefaults } = require('./lib/questions');
+const { alertFailureLimited, errorKind } = require('./lib/alert');
 
 // Start screen range keys (portal) to the payment keys
 const RANGE_KEYS = { upTo1M: 'up-to-1m', '1Mto2M': '1m-to-2m', over2M: 'over-2m', 'up-to-1m': 'up-to-1m', '1m-to-2m': '1m-to-2m', 'over-2m': 'over-2m' };
@@ -30,29 +31,39 @@ exports.handler = async (event) => {
   const sel = body.selection || {};
   const courtInfo = body.courtInfo ? { courthouse: str(body.courtInfo.name), address: str(body.courtInfo.address), phone: str(body.courtInfo.phone, 40) } : {};
 
+  // For the office alert on a server failure: which step was running, and the case id once known. No client text.
+  let step = 'settings';
+  let alertCaseId = null;
   try {
     const db = getDb();
     const settings = await getBusinessSettings(db);
     const uid = caller.uid;
     const email = String(caller.email || '').toLowerCase();
 
+    step = 'find-paid-case';
     const found = await findPaidCase(db, uid, email);
     if (found) {
+      step = 'attach-answers';
+      alertCaseId = found.id || (found.ref && found.ref.id) || null;
       const caseId = await attachIntake(db, found, uid, formData, { source: body.source || 'main-site-intake', courtInfo });
+      alertCaseId = caseId;
       console.log('submit-intake: attached to paid case', caseId.slice(0, 6), found.how);
       // Add-ons chosen in intake that are not already paid for
       const wantsAccounting = sel.accountingAddon && !(found.data.addOns && found.data.addOns.accounting) ? sel.accountingAddon : null;
       const wantsCourt = sel.courtAppearance || null;
       const wantsSale = ['npa', 'confirmation'].includes(sel.houseSale) ? sel.houseSale : null;
       if (wantsAccounting || wantsCourt || wantsSale) {
+        step = 'add-on-checkout';
         const capContext = await capContextForCase(db, caseId);
         const co = await createCheckout(stripe, db, {
+          alertFn: 'submit-intake',
           capContext,
           serviceType: wantsCourt ? 'court_appearance' : (wantsAccounting ? 'accounting_addon' : 'house_sale'),
           accountingAddon: wantsAccounting, courtAppearance: wantsCourt, hearing: sel.hearing, houseSale: wantsSale, houseSaleCount: sel.houseSaleCount || 1,
           paymentPlan: 'full', customerEmail: email, caseId, userId: uid, source: 'intake-addon', cancelPath: '/dashboard'
         }, settings);
         if (co.included) {
+          step = 'record-included';
           await recordIncluded(db, { caseId, userId: uid, email, serviceType: wantsCourt ? 'court_appearance' : (wantsAccounting ? 'accounting_addon' : 'house_sale'), accountingAddon: wantsAccounting, courtAppearance: wantsCourt, hearing: sel.hearing, order: co.order });
           return { statusCode: 200, headers, body: JSON.stringify({ status: 'attached', caseId, alreadyPaid: true, how: found.how, includedUnder10810: true }) };
         }
@@ -67,6 +78,7 @@ exports.handler = async (event) => {
     // finished; the case records what is still missing, and the fee comes from the estate range chosen on the first
     // screen until the answers are complete (never from partial answers).
     // Fix 5: the account's email, and the name and phone from the start screen, count as answered
+    step = 'read-account';
     const userSnap = await db.collection('users').doc(uid).get();
     const ud = userSnap.exists ? userSnap.data() : {};
     const answers = withAccountDefaults(formData, { email, firstName: ud.firstName, lastName: ud.lastName, phone: ud.phone });
@@ -81,6 +93,7 @@ exports.handler = async (event) => {
     const intake = pickIntake(formData);
     const d = intake.decedent || {};
     const county = d.lastAddress && d.lastAddress.county;
+    step = 'find-unpaid-case';
     const existing = (await db.collection('cases').where('userId', '==', uid).where('status', '==', 'pending_payment').get()).docs
       .filter(x => !x.data().archived && !['paid', 'installments_active'].includes(x.data().paymentStatus));
     const ref = existing.length ? existing[0].ref : db.collection('cases').doc();
@@ -111,10 +124,15 @@ exports.handler = async (event) => {
       updatedAt: admin.firestore.FieldValue.serverTimestamp()
     };
     if (!existing.length) caseData.createdAt = admin.firestore.FieldValue.serverTimestamp();
+    step = 'write-case';
+    alertCaseId = ref.id;
     await ref.set(caseData, { merge: true });
+    step = 'write-account';
     await db.collection('users').doc(uid).set({ currentCaseId: ref.id, paymentPlan: caseData.payment.plan, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
 
+    step = 'fee-checkout';
     const co = await createCheckout(stripe, db, {
+      alertFn: 'submit-intake',
       serviceType, probateType: serviceType, accountingAddon: sel.accountingAddon || null,
       courtAppearance: sel.courtAppearance || null, hearing: sel.hearing,
       houseSale: ['npa', 'confirmation'].includes(sel.houseSale) ? sel.houseSale : null, houseSaleCount: sel.houseSaleCount || 1,
@@ -129,6 +147,9 @@ exports.handler = async (event) => {
   } catch (err) {
     console.error('submit-intake error:', err.message);
     if (err.userFacing) return { statusCode: err.status || 400, headers, body: JSON.stringify({ error: err.message, code: err.code || null }) };
+    // A server failure (database or Stripe), not a refusal of the client's own input: tell the office. Ids and a fixed
+    // error kind only: never the error's text, a name, an address, an answer or an amount.
+    await alertFailureLimited(caller.uid, 'pay_step_failed', 'Pay step: the server could not finish a press of the send or pay button', { fn: 'submit-intake', step, errorKind: errorKind(err), caseId: alertCaseId, uid: caller.uid });
     return { statusCode: 500, headers, body: JSON.stringify({ error: 'We could not send your answers. Please try again. If it keeps happening, send us a message from your client portal.' }) };
   }
 };

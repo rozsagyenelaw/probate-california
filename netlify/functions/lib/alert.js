@@ -42,4 +42,40 @@ async function alertFailure(kind, message, details = {}) {
   }
 }
 
-module.exports = { alertFailure, MARKER };
+// Pay step and add-on checkout (11/22/2026). alertFailure itself sends every time it is called. For failures a caller
+// can set off again and again by pressing, this sends at most one alert per account and function in 10 minutes. The
+// count is kept in memory, so it holds per running copy of the function (Netlify may run more than one copy).
+// Callers with no account share the one key 'signed-out'. Returns true when the alert was sent.
+const LIMIT_MS = 10 * 60 * 1000;
+const lastSent = new Map();
+async function alertFailureLimited(accountKey, kind, message, details = {}) {
+  const key = `${accountKey || 'signed-out'}|${details.fn || ''}`;
+  const now = Date.now();
+  const last = lastSent.get(key);
+  if (last && now - last < LIMIT_MS) {
+    console.error(`alert not repeated (one per account and function in 10 minutes): ${kind} ${details.fn || ''} ${details.step || ''}`);
+    return false;
+  }
+  if (lastSent.size > 500) lastSent.clear();
+  lastSent.set(key, now);
+  await alertFailure(kind, message, details);
+  return true;
+}
+
+// A fixed word for the kind of error, so that an alert never carries the error's own text (which can hold an email
+// address or an amount). Never returns any part of err.message.
+const STRIPE_KINDS = {
+  StripeCardError: 'stripe_card', StripeInvalidRequestError: 'stripe_invalid_request', StripeAPIError: 'stripe_api',
+  StripeAuthenticationError: 'stripe_authentication', StripePermissionError: 'stripe_permission',
+  StripeRateLimitError: 'stripe_rate_limit', StripeConnectionError: 'stripe_connection', StripeIdempotencyError: 'stripe_idempotency'
+};
+function errorKind(err) {
+  const t = err && typeof err.type === 'string' ? err.type : '';
+  if (STRIPE_KINDS[t]) return STRIPE_KINDS[t];
+  if (/^Stripe/.test(t)) return 'stripe_other';
+  if (err && err.message === 'FIREBASE_SERVICE_ACCOUNT not set') return 'database_settings_missing';
+  if (err && typeof err.code === 'number') return 'database';
+  return 'other';
+}
+
+module.exports = { alertFailure, alertFailureLimited, errorKind, MARKER, LIMIT_MS, _resetAlertLimit: () => lastSent.clear() };
