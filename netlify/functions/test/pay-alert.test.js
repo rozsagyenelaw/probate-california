@@ -57,7 +57,7 @@ const standIns = {
   [lib('firebaseAdmin')]: { admin: fakeAdmin, getDb: () => { if (S.fail.getDb) throw new Error('FIREBASE_SERVICE_ACCOUNT not set'); return fakeDb; }, verifyCaller: async () => S.caller,
     corsHeaders: () => ({ 'Content-Type': 'application/json' }) },
   [lib('business')]: { defaults: require('../lib/businessDefaults'), getBusinessSettings: async () => { if (S.fail.settings) throw dbErr('settings read'); const d = require('../lib/businessDefaults'); return { ...d, feeAgreementEnabled: S.feeAgreement === true }; } },
-  [lib('intakeCase')]: { findPaidCase: async () => { if (S.fail.findPaid) throw dbErr('paid case search'); return S.paidCase; }, attachIntake: async (db, found) => { if (S.fail.attach) throw dbErr('attach'); return found.id; },
+  [lib('intakeCase')]: { isPaidCase: (c) => ['paid', 'installments_active'].includes(c.paymentStatus) || !!(c.payment && c.payment.status === 'paid'), findPaidCase: async () => { if (S.fail.findPaid) throw dbErr('paid case search'); return S.paidCase; }, attachIntake: async (db, found) => { if (S.fail.attach) throw dbErr('attach'); return found.id; },
     pickIntake: (f) => ({ decedent: (f && f.decedent) || {}, willExists: false }) },
   [lib('recordPayment')]: { recordIncluded: async () => { if (S.fail.recordIncluded) throw dbErr('record included'); return { id: 'pay_included_1' }; } },
   [lib('paymentEmails')]: { queueShortNoticeIncludedAlert: async () => { if (S.fail.shortNotice) throw dbErr('queue'); } }
@@ -161,7 +161,7 @@ test('submit-intake success (paid case, answers attached): no alert', async () =
 
 // ---------------- create-checkout-session ----------------
 const addon = (extra = {}) => ({ serviceType: 'accounting_addon', accountingAddon: 'simple', paymentPlan: 'full', caseId: 'case9', returnTo: 'portal', ...extra });
-const ownCase = () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'simplified' }; };
+const ownCase = () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'simplified', paymentStatus: 'paid' }; };
 // Since 12/26/2026 the built-in setting is ON: unreadable settings never sell without a signed agreement
 const refusedUnsigned = (r) => { assert.strictEqual(r.statusCode, 409, r.body); assert.strictEqual(JSON.parse(r.body).code, 'fee_agreement_required'); assert.strictEqual(S.stripeCreates, 0); };
 const ccFailures = [
@@ -193,7 +193,7 @@ test('create-checkout-session success (add-on from the client home): no alert', 
 test('create-checkout-session success (signed out): no alert', async () => { reset(); S.caller = null; await one(checkout, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, { status: 200, alerts: 0 }); });
 
 // ---------------- included under the cap: the two record steps ----------------
-const capped = () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'full', estateValueCents: 2000000 }; S.payments = [{ amountCents: 399500, ordinaryCents: 399500 }]; };
+const capped = () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'full', estateValueCents: 2000000, paymentStatus: 'paid' }; S.payments = [{ amountCents: 399500, ordinaryCents: 399500 }]; };
 test('create-checkout-session: an add-on included under the cap cannot be recorded: alerts once', async () => {
   reset(); capped(); S.fail.recordIncluded = 1;
   await one(checkout, addon(), { status: 500, alerts: 1, fn: CC, step: 'record-included', kind: 'database', caseId: 'case9', uid: 'u1' });
@@ -321,3 +321,21 @@ test('real lib/business.js: the settings read fails, no signed agreement: paymen
     standIns[lib('business')] = standIn; files.forEach((f, i) => { if (kept[i]) require.cache[f] = kept[i]; else delete require.cache[f]; });
   }
 });
+
+// ---------------- accounting and house sale are sold only on a case whose probate fee is paid ----------------
+for (const [name, arrange, body, status] of [
+  ['accounting, signed out, no case', () => { S.caller = null; }, { serviceType: 'accounting_addon', accountingAddon: 'complex', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 409],
+  ['accounting only, signed out, no case', () => { S.caller = null; }, { serviceType: 'accounting_only', accountingAddon: 'complex', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 409],
+  ['house sale, signed in, no case', () => {}, { serviceType: 'house_sale', houseSale: 'confirmation', paymentPlan: 'full' }, 409],
+  ['house sale, own case not paid', () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'full', paymentStatus: 'pending' }; }, { serviceType: 'house_sale', houseSale: 'npa', paymentPlan: 'full', caseId: 'case9' }, 409],
+  ['accounting, paid case of another account', () => { S.caseDocs.case9 = { userId: 'u2', serviceType: 'full', paymentStatus: 'paid' }; }, addon(), 409],
+  ['house sale, own paid case', () => { ownCase(); }, { serviceType: 'house_sale', houseSale: 'npa', paymentPlan: 'full', caseId: 'case9' }, 200],
+  ['accounting, own case on the payment plan', () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'simplified', paymentStatus: 'installments_active' }; }, addon(), 200],
+  ['a court appearance with no case is sold as before', () => { S.caller = null; }, { serviceType: 'court_appearance', courtAppearance: 'remote', paymentPlan: 'full', customerEmail: 'visitor@example.com', hearingDetails: { hearingDate: new Date(Date.now() + 40 * 864e5).toISOString().slice(0, 10) } }, 200]
+]) {
+  test('paid case needed: ' + name, async () => {
+    reset(); arrange(); const r = await checkout(ev(body)); assert.strictEqual(r.statusCode, status, r.body);
+    assert.strictEqual(S.stripeCreates, status === 200 ? 1 : 0); assert.strictEqual(alerts().length, 0);
+    if (status === 409) assert.strictEqual(JSON.parse(r.body).code, 'paid_case_required');
+  });
+}

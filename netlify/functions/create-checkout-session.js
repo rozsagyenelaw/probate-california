@@ -6,6 +6,10 @@ const { getDb, corsHeaders, verifyCaller } = require('./lib/firebaseAdmin');
 const { getBusinessSettings, defaults } = require('./lib/business');
 const { createCheckout, capContextForCase } = require('./lib/checkout');
 const { recordIncluded } = require('./lib/recordPayment');
+const { isPaidCase } = require('./lib/intakeCase');
+
+// Sold only on the caller's own case whose probate fee is paid (or on its payment plan)
+const NEEDS_PAID_CASE = ['accounting_addon', 'accounting_only', 'house_sale'];
 const { queueShortNoticeIncludedAlert } = require('./lib/paymentEmails');
 const { alertFailureLimited, errorKind } = require('./lib/alert');
 
@@ -81,6 +85,10 @@ exports.handler = async (event) => {
       const co = await createCheckout(stripe, db, { alertFn: 'create-checkout-session', serviceType: 'fee_balance', balanceCents: due.cents, balanceLabel: due.label, balanceFor: due.keys.join(','), paymentPlan: 'full', customerEmail, caseId, userId: caller.uid, source: 'client-home-balance', ...portalReturn }, settings);
       console.log('Balance checkout created:', co.sessionId.slice(0, 12), due.keys.join(','));
       return { statusCode: 200, headers, body: JSON.stringify({ url: co.url, sessionId: co.sessionId }) };
+    }
+
+    if (NEEDS_PAID_CASE.includes(body.serviceType) && !(caller && caseDoc && isPaidCase(caseDoc))) {
+      return { statusCode: 409, headers, body: JSON.stringify({ error: 'This service can be added once your case is open and its probate fee is paid. Please sign in to your client home to continue your case.', code: 'paid_case_required' }) };
     }
 
     // Add-ons on a full probate case stay within the Probate Code 10810 cap with what was already charged
