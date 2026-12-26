@@ -42,7 +42,7 @@ const TermsOfService = () => {
       <main className="max-w-4xl mx-auto px-4 py-8">
         <div className="bg-white rounded-xl shadow-sm p-8">
           <h1 className="text-3xl font-bold text-gray-900 mb-2">Terms of Service</h1>
-          <p className="text-gray-500 mb-8">Law Offices of Rozsa Gyene | Last Updated: January 2026</p>
+          <p className="text-gray-500 mb-8">Law Offices of Rozsa Gyene | Last Updated: December 2026</p>
 
           <div className="prose max-w-none">
             <section className="mb-8">
@@ -53,10 +53,10 @@ const TermsOfService = () => {
               <ul className="list-disc pl-6 text-gray-700 space-y-2 mb-4">
                 <li>Preparation of probate petition and supporting documents</li>
                 <li>Attorney review of all court filings</li>
-                <li>Coordination of newspaper publication</li>
+                <li>Preparation of the notice for newspaper publication (you arrange and pay for the publication)</li>
                 <li>Preparation of inventory and appraisal forms</li>
                 <li>Creditor claim management guidance</li>
-                <li>Final accounting and distribution petition preparation</li>
+                <li>Preparation of the petition for final distribution (a final accounting, if one is needed, is a separate add-on)</li>
                 <li>Online dashboard access for case tracking</li>
               </ul>
             </section>
@@ -82,10 +82,12 @@ const TermsOfService = () => {
               <h2 className="text-xl font-semibold text-gray-900 mb-4">3. Pricing and Payment Terms</h2>
               <p className="text-gray-700 mb-4">Our services are offered at the following flat rates:</p>
               <ul className="list-disc pl-6 text-gray-700 space-y-2 mb-4">
-                <li><strong>Simplified Probate:</strong> $2,495 (for primary residences under $750,000)</li>
-                <li><strong>Full Probate:</strong> $3,995 (for all other estates)</li>
+                <li><strong>Simplified Probate:</strong> $2,495 (for a primary residence worth up to $750,000)</li>
+                <li><strong>Full Probate:</strong> by the value of the property that goes through probate: up to $1,000,000, $3,995; over $1,000,000 up to $2,000,000, $5,995; over $2,000,000, $7,995. Your fee is never more than Probate Code section 10810 allows.</li>
                 <li><strong>Court Appearance (Remote):</strong> $500 per hearing</li>
                 <li><strong>Court Appearance (Contested/Complex):</strong> $600 per hearing</li>
+                <li><strong>Final Accounting, if one is needed:</strong> $995 for fewer than 50 transactions; $1,995 for 50 or more</li>
+                <li><strong>House Sale Papers:</strong> $995 when the home is sold by Notice of Proposed Action; $1,495 when the court must confirm the sale (per property)</li>
               </ul>
               <p className="text-gray-700 mb-4">
                 <strong>Payment Options:</strong>
@@ -93,7 +95,7 @@ const TermsOfService = () => {
               <ul className="list-disc pl-6 text-gray-700 space-y-2 mb-4">
                 <li>Pay in full at time of service</li>
                 <li>Split into 3 monthly payments at no additional cost</li>
-                <li>Klarna Pay in 4 (interest-free, subject to approval)</li>
+                <li>Klarna, if it is offered to you at checkout (subject to Klarna's approval and Klarna's own terms)</li>
               </ul>
             </section>
 
@@ -119,7 +121,7 @@ const TermsOfService = () => {
               <ul className="list-disc pl-6 text-gray-700 space-y-2 mb-4">
                 <li>Provide accurate and complete information about the decedent, estate, heirs, and assets</li>
                 <li>Respond to our requests for information or clarification within 10 business days</li>
-                <li>File documents with the court as instructed (or notify us if you need filing assistance)</li>
+                <li>File documents with the court as instructed</li>
                 <li>Meet all court-imposed deadlines</li>
                 <li>Notify us promptly of any disputes, objections, or changes to case circumstances</li>
                 <li>Maintain confidentiality of your login credentials</li>
