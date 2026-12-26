@@ -99,11 +99,18 @@ const TermsOfService = () => {
 
             <section className="mb-8">
               <h2 className="text-xl font-semibold text-gray-900 mb-4">4. Refund Policy</h2>
+              <p className="text-gray-700 mb-4">
+                Your written fee agreement, which you sign before you pay, has the full refund terms. In short:
+              </p>
               <ul className="list-disc pl-6 text-gray-700 space-y-2 mb-4">
-                <li><strong>Before work begins:</strong> Full refund available if you request cancellation before we begin preparing your documents</li>
-                <li><strong>After document preparation:</strong> No refund once documents have been prepared, as substantial legal work has been completed</li>
-                <li><strong>Case disqualification:</strong> If your case is determined to not qualify for our service (e.g., contested matters), you will receive a full refund minus a $250 administrative fee</li>
+                <li><strong>Nothing is earned when you pay:</strong> No part of the fee is non-refundable. The flat fee is earned in stages, as the work described in your fee agreement is completed.</li>
+                <li><strong>If the work ends early:</strong> If the representation ends for any reason before the work is finished, we promptly refund everything you paid that has not been earned, and tell you in writing which stage was reached and how much is refunded.</li>
+                <li><strong>If we cannot take your case:</strong> If we decide, before we deliver your completed petition to you for signature and filing, that we cannot take your matter (for example, because it is contested or is not a case this service handles), we refund the entire amount you paid. No administrative fee is kept.</li>
+                <li><strong>Court appearances:</strong> If no hearing is held, or we do not appear, the appearance fee is refunded in full.</li>
               </ul>
+              <p className="text-gray-700 mb-4">
+                If these terms and your signed fee agreement differ, your fee agreement controls.
+              </p>
             </section>
 
             <section className="mb-8">
@@ -120,12 +127,9 @@ const TermsOfService = () => {
             </section>
 
             <section className="mb-8">
-              <h2 className="text-xl font-semibold text-gray-900 mb-4">6. Limitation of Liability</h2>
+              <h2 className="text-xl font-semibold text-gray-900 mb-4">6. Malpractice Insurance and Liability</h2>
               <p className="text-gray-700 mb-4">
-                To the fullest extent permitted by law, the Law Offices of Rozsa Gyene shall not be liable for any indirect, incidental, special, consequential, or punitive damages arising from your use of our services.
-              </p>
-              <p className="text-gray-700 mb-4">
-                Our total liability shall not exceed the amount you paid for our services. We are not responsible for delays or errors caused by incorrect information provided by you, court scheduling issues, or circumstances beyond our reasonable control.
+                The Law Offices of Rozsa Gyene carries professional liability (malpractice) insurance. Nothing in these Terms of Service or on this website limits our liability to you for professional malpractice (Rule 1.8.8(a) of the California Rules of Professional Conduct).
               </p>
             </section>
 
