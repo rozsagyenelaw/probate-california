@@ -71,7 +71,7 @@ async function resolvePromo(stripe, db, code, ctx = {}) {
 // It must be signed, for this email, and for exactly this purchase and fee (the small-estate fee included).
 async function requireSignedFeeAgreement(db, params, order) {
   const id = String(params.feeAgreementRequestId || '');
-  const fail = () => { const e = new UserError('Please sign your fee agreement first. It is the step just before payment.', 409); e.code = 'fee_agreement_required'; throw e; };
+  const fail = () => { const e = new UserError('Please sign your fee agreement first. It comes right after you create your account.', 409); e.code = 'fee_agreement_required'; throw e; };
   if (!id || !db) fail();
   const snap = await db.collection('signatureRequests').doc(id).get();
   if (!snap.exists) fail();

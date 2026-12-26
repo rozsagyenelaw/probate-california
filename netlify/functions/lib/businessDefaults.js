@@ -11,5 +11,7 @@ module.exports = {
   experienceClaim: '500+ Cases',
   payoutAccount: 'trust',              // takes effect with MyProbateCA's own Stripe account
   lastWeekdaySlot: '13:30',
-  feeAgreementEnabled: false           // W2-fee's switch: the fee agreement is signed inside checkout, before payment
+  // Every client signs the fee agreement before paying (Rozsa, 12/26/2026). A missing field or unreadable settings mean ON.
+  // To turn it off, write feeAgreementEnabled: false in config/business; never delete the field.
+  feeAgreementEnabled: true
 };

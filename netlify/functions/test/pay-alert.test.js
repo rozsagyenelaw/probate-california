@@ -56,7 +56,7 @@ const lib = (n) => path.join(__dirname, '..', 'lib', n + '.js');
 const standIns = {
   [lib('firebaseAdmin')]: { admin: fakeAdmin, getDb: () => { if (S.fail.getDb) throw new Error('FIREBASE_SERVICE_ACCOUNT not set'); return fakeDb; }, verifyCaller: async () => S.caller,
     corsHeaders: () => ({ 'Content-Type': 'application/json' }) },
-  [lib('business')]: { defaults: require('../lib/businessDefaults'), getBusinessSettings: async () => { if (S.fail.settings) throw dbErr('settings read'); const d = require('../lib/businessDefaults'); return S.feeAgreement ? { ...d, feeAgreementEnabled: true } : d; } },
+  [lib('business')]: { defaults: require('../lib/businessDefaults'), getBusinessSettings: async () => { if (S.fail.settings) throw dbErr('settings read'); const d = require('../lib/businessDefaults'); return { ...d, feeAgreementEnabled: S.feeAgreement === true }; } },
   [lib('intakeCase')]: { findPaidCase: async () => { if (S.fail.findPaid) throw dbErr('paid case search'); return S.paidCase; }, attachIntake: async (db, found) => { if (S.fail.attach) throw dbErr('attach'); return found.id; },
     pickIntake: (f) => ({ decedent: (f && f.decedent) || {}, willExists: false }) },
   [lib('recordPayment')]: { recordIncluded: async () => { if (S.fail.recordIncluded) throw dbErr('record included'); return { id: 'pay_included_1' }; } },
@@ -162,17 +162,19 @@ test('submit-intake success (paid case, answers attached): no alert', async () =
 // ---------------- create-checkout-session ----------------
 const addon = (extra = {}) => ({ serviceType: 'accounting_addon', accountingAddon: 'simple', paymentPlan: 'full', caseId: 'case9', returnTo: 'portal', ...extra });
 const ownCase = () => { S.caseDocs.case9 = { userId: 'u1', serviceType: 'simplified' }; };
+// Since 12/26/2026 the built-in setting is ON: unreadable settings never sell without a signed agreement
+const refusedUnsigned = (r) => { assert.strictEqual(r.statusCode, 409, r.body); assert.strictEqual(JSON.parse(r.body).code, 'fee_agreement_required'); assert.strictEqual(S.stripeCreates, 0); };
 const ccFailures = [
   ['Stripe fails making the add-on session (signed in)', () => { ownCase(); S.stripeCreateError = stripeErr('StripeAPIError'); }, addon(), 500, { step: 'checkout', kind: 'stripe_api', caseId: 'case9', uid: 'u1' }],
   ['Stripe fails making a session (signed out)', () => { S.caller = null; S.stripeCreateError = stripeErr('StripeRateLimitError'); }, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 500, { step: 'checkout', kind: 'stripe_rate_limit', caseId: null, uid: null }],
   ['the case cannot be read', () => { S.fail['cases.read'] = 1; }, addon(), 500, { step: 'read-case', kind: 'database', caseId: null, uid: 'u1' }],
   ['Stripe fails on a confirmed balance', () => { S.caseDocs.case9 = { userId: 'u1', feeTierChange: { status: 'confirmed', clientVisible: true, kind: 'balance', deltaCents: 50000 } }; S.stripeCreateError = stripeErr('StripeAPIError'); }, { serviceType: 'balance_due', caseId: 'case9', returnTo: 'portal' }, 500, { step: 'balance-checkout', kind: 'stripe_api', caseId: 'case9', uid: 'u1' }],
   ['Stripe refuses the address of a signed-in account (not typed by the caller)', () => { ownCase(); S.stripeCreateError = stripeErr('StripeInvalidRequestError', { param: 'customer_email' }); }, addon(), 500, { step: 'checkout', kind: 'stripe_invalid_request', caseId: 'case9', uid: 'u1' }],
-  ['database not set up: default settings used, alerted once, the session is still made', () => { S.caller = null; S.fail.getDb = 1; }, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 200, { step: 'settings', kind: 'database_settings_missing', caseId: null, uid: null }],
-  ['settings unreadable: default settings used, alerted once', () => { S.caller = null; S.fail.settings = 1; }, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 200, { step: 'settings', kind: 'database', caseId: null, uid: null }]
+  ['database not set up: default settings used, alerted once, no payment without a signed agreement', () => { S.caller = null; S.fail.getDb = 1; }, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 409, { step: 'settings', kind: 'database_settings_missing', caseId: null, uid: null }],
+  ['settings unreadable: default settings used, alerted once, no payment without a signed agreement', () => { S.caller = null; S.fail.settings = 1; }, { serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }, 409, { step: 'settings', kind: 'database', caseId: null, uid: null }]
 ];
 for (const [name, arrange, body, status, want] of ccFailures) {
-  test('create-checkout-session server failure alerts once: ' + name, async () => { reset(); arrange(); await one(checkout, body, { status, alerts: 1, fn: CC, ...want }); });
+  test('create-checkout-session server failure alerts once: ' + name, async () => { reset(); arrange(); const r = await one(checkout, body, { status, alerts: 1, fn: CC, ...want }); if (status === 409) refusedUnsigned(r); });
 }
 const ccRefusals = [
   ['a payment plan that does not exist', () => { ownCase(); }, addon({ paymentPlan: 'weekly' }), 400],
@@ -263,16 +265,16 @@ test('fix: a repeat of the same step alone within 10 minutes gives one alert', a
   await submit(ev(intakeBody())); await submit(ev(intakeBody()));
   assert.strictEqual(alerts().length, 1);
 });
-test('fix: the default-settings alert of a signed-in caller carries its account, and the checkout goes on', async () => {
+test('fix: the default-settings alert of a signed-in caller carries its account, and nothing is sold without a signed agreement', async () => {
   reset(); S.fail.settings = 1;
   const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' }));
-  assert.strictEqual(r.statusCode, 200); assert.strictEqual(S.stripeCreates, 1);
+  refusedUnsigned(r);
   assert.strictEqual(alerts().length, 1); assert.strictEqual(alerts()[0].step, 'settings'); assert.strictEqual(alerts()[0].uid, 'u1'); checkShape(alerts()[0]);
 });
 test('fix: the default-settings alert of a signed-out caller carries no account', async () => {
   reset(); S.caller = null; S.fail.settings = 1;
   const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full', customerEmail: 'visitor@example.com' }));
-  assert.strictEqual(r.statusCode, 200); assert.strictEqual(alerts().length, 1); assert.strictEqual(alerts()[0].uid, null);
+  refusedUnsigned(r); assert.strictEqual(alerts().length, 1); assert.strictEqual(alerts()[0].uid, null);
 });
 // Google's answer held back: fetch never answers (it only ends when the caller's time limit cuts it off)
 const heldFetch = (url, opts) => new Promise((resolve, reject) => { if (opts && opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted'))); });
@@ -289,16 +291,33 @@ test('fix: with Google\'s answer held back, a failing press answers within the t
     assert.strictEqual(alertLines().length, 1); // the Netlify line is written in every case
   } finally { global.fetch = realFetch; }
 });
-test('fix: with Google\'s answer held back, the default-settings path still makes the checkout within the time limit plus the normal time', async () => {
+test('fix: with Google\'s answer held back, the default-settings path answers within the time limit plus the normal time', async () => {
   reset();
   const t0 = Date.now(); await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' })); const normalMs = Date.now() - t0;
   reset(); S.fail.settings = 1;
   const realFetch = global.fetch; global.fetch = heldFetch;
   try {
     const t1 = Date.now(); const r = await checkout(ev({ serviceType: 'simplified', paymentPlan: 'full' })); const ms = Date.now() - t1;
-    assert.strictEqual(r.statusCode, 200); assert.strictEqual(S.stripeCreates, 1);
+    refusedUnsigned(r);
     assert.ok(ms <= ALERT_TIMEOUT_MS + normalMs + 400, 'answered after ' + ms + ' ms');
   } finally { global.fetch = realFetch; }
 });
 test('fix: the time limit is at most 2 seconds', () => { assert.ok(ALERT_TIMEOUT_MS <= 2000 && ALERT_TIMEOUT_MS > 0); });
 test.after(() => { console.error = realError; console.warn = realWarn; console.log = realLog; Module._load = realLoad; });
+
+// ---------------- the real lib/business.js (12/26/2026) ----------------
+test('real lib/business.js: the settings read fails, no signed agreement: payment refused, no Stripe session', async () => {
+  const standIn = standIns[lib('business')]; const files = [require.resolve('../create-checkout-session'), require.resolve('../submit-intake'), lib('business')];
+  const kept = files.map((f) => require.cache[f]);
+  delete standIns[lib('business')]; for (const f of files) delete require.cache[f];
+  try {
+    const realCheckout = require('../create-checkout-session').handler; const realSubmit = require('../submit-intake').handler;
+    assert.notStrictEqual(require('../lib/business'), standIn, 'the real file is used');
+    for (const call of [() => realCheckout(ev({ serviceType: 'full', paymentPlan: 'full' })), () => realCheckout(ev({ serviceType: 'simplified', paymentPlan: 'installments' })), () => realSubmit(ev(intakeBody()))]) {
+      reset(); S.fail['config.read'] = 1;
+      const r = await call(); refusedUnsigned(r); assert.match(JSON.parse(r.body).error, /^Please sign your fee agreement first\. It comes right after you create your account\.$/);
+    }
+  } finally {
+    standIns[lib('business')] = standIn; files.forEach((f, i) => { if (kept[i]) require.cache[f] = kept[i]; else delete require.cache[f]; });
+  }
+});
